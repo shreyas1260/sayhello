@@ -93,30 +93,34 @@ async def test_dispatcher_mechat_flow_secure_chat_and_deleteall(repo: SqliteRepo
     bot.copy_message.return_value = SimpleNamespace(message_id=501)
 
     await dp.feed_update(bot, _make_text_update(1, 101, "/start"))
-    await dp.feed_update(bot, _make_text_update(2, 102, "/start"))
-    await user_service.confirm_age(101)
-    await user_service.confirm_age(102)
+    await dp.feed_update(bot, _make_text_update(2, 101, "I'm 👨 Guy"))
+    await dp.feed_update(bot, _make_text_update(3, 101, "20"))
+    await dp.feed_update(bot, _make_text_update(4, 101, "Alex"))
+
+    await dp.feed_update(bot, _make_text_update(5, 102, "/start"))
+    await dp.feed_update(bot, _make_text_update(6, 102, "I'm 👩 Girl"))
+    await dp.feed_update(bot, _make_text_update(7, 102, "21"))
+    await dp.feed_update(bot, _make_text_update(8, 102, "Mia"))
 
     # Chooser -> Random match
-    await dp.feed_update(bot, _make_text_update(3, 101, BTN_NEW_CHAT))
-    await dp.feed_update(bot, _make_cb_update(4, 101, "mc_match:random"))
-    await dp.feed_update(bot, _make_cb_update(5, 102, "mc_match:random"))
+    await dp.feed_update(bot, _make_text_update(9, 101, BTN_NEW_CHAT))
+    await dp.feed_update(bot, _make_cb_update(10, 101, "mc_match:random"))
+    await dp.feed_update(bot, _make_cb_update(11, 102, "mc_match:random"))
     assert (await session_service.get_active_partner(101))[1].telegram_id == 102
 
     # Activate Secure Chat -> copy_message uses protect_content=True
-    await dp.feed_update(bot, _make_text_update(6, 101, BTN_SECURE_CHAT_OFF))
-    await dp.feed_update(bot, _make_text_update(7, 101, "Secret hello"))
+    await dp.feed_update(bot, _make_text_update(12, 101, BTN_SECURE_CHAT_OFF))
+    await dp.feed_update(bot, _make_text_update(13, 101, "Secret hello"))
     bot.copy_message.assert_awaited_once_with(
-        chat_id=102, from_chat_id=101, message_id=7, protect_content=True
+        chat_id=102, from_chat_id=101, message_id=13, protect_content=True
     )
 
     # deleteall deletes relayed message from both sides
-    await dp.feed_update(bot, _make_text_update(8, 101, "deleteall"))
+    await dp.feed_update(bot, _make_text_update(14, 101, "deleteall"))
     assert bot.delete_message.await_count == 2
 
-    # End Chat confirmation -> ends session
-    await dp.feed_update(bot, _make_text_update(9, 101, BTN_END_CHAT))
-    await dp.feed_update(bot, _make_cb_update(10, 101, "mc_end:yes"))
+    # 1-tap End Chat -> immediately ends session
+    await dp.feed_update(bot, _make_text_update(15, 101, BTN_END_CHAT))
     assert await session_service.get_active_partner(101) is None
 
 

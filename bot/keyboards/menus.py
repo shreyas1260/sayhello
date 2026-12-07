@@ -128,6 +128,22 @@ def back_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
+def onboarding_gender_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="I'm 👩 Girl"), KeyboardButton(text="I'm 👨 Guy")]],
+        resize_keyboard=True,
+    )
+
+
+def age_grid_keyboard() -> ReplyKeyboardMarkup:
+    ages = [str(a) for a in range(13, 61)]
+    rows = [
+        [KeyboardButton(text=a) for a in ages[i : i + 6]]
+        for i in range(0, len(ages), 6)
+    ]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
 def age_confirm_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[

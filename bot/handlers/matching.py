@@ -306,21 +306,49 @@ async def cmd_delete_messages_after_chat(
 
 
 @router.message(F.text == BTN_END_CHAT)
-async def on_end_chat_prompt(
-    message: Message, matching_service: MatchingService, session_service: SessionService
+async def on_end_chat_direct(
+    message: Message,
+    bot: Bot,
+    matching_service: MatchingService,
+    session_service: SessionService,
+    user_service: UserService,
 ) -> None:
     if not message.from_user:
         return
-    active = await session_service.get_active_partner(message.from_user.id)
-    if not active:
+    me = await user_service.get_user(message.from_user.id)
+    stop_res = await session_service.stop_chat(message.from_user.id, reason="stopped")
+    if not stop_res.ended:
         removed = await matching_service.cancel_search(message.from_user.id)
         txt = "❌ Search cancelled." if removed else "You are not in an active chat."
         await message.answer(txt, reply_markup=main_menu_keyboard())
         return
-    await message.answer(
-        "🤖 Chat Notice 👇\nAre you sure you want to close this chat?",
-        reply_markup=end_chat_confirm_keyboard(),
-    )
+
+    if stop_res.partner and me:
+        try:
+            await bot.send_message(
+                chat_id=stop_res.partner.telegram_id,
+                text=(
+                    f"User /user_{me.id} has left the chat.\n"
+                    f"💬 /newchat\n"
+                    f"🗑 You can delete messages you sent within 30 minutes after the chat ends. "
+                    f"/delet_messages_{me.id}"
+                ),
+                reply_markup=main_menu_keyboard(),
+            )
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+
+        await message.answer(
+            f"You left the chat with /user_{stop_res.partner.id}\n"
+            f"💬 /newchat\n"
+            f"🗑 You can delete messages you sent within 30 minutes after the chat ends. "
+            f"/delet_messages_{stop_res.partner.id}",
+            reply_markup=main_menu_keyboard(),
+        )
+        await message.answer(
+            "Choose who you want to chat with",
+            reply_markup=new_chat_chooser_keyboard(),
+        )
 
 
 @router.callback_query(F.data == CB_END_CHAT_NO)

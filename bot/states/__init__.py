@@ -3,6 +3,12 @@
 from aiogram.fsm.state import State, StatesGroup
 
 
+class OnboardingState(StatesGroup):
+    waiting_gender = State()
+    waiting_age = State()
+    waiting_name = State()
+
+
 class ProfileEditState(StatesGroup):
     waiting_nickname = State()
     waiting_age = State()

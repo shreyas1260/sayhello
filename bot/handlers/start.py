@@ -1,5 +1,6 @@
 """/start (with referral & /link_anon deep links), /id, /on, /off, /link, /credit, /help, /rules, /appeal."""
 
+import re
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -8,10 +9,12 @@ from bot.keyboards import (
     BTN_HELP,
     BTN_RULES,
     age_confirm_keyboard,
+    age_grid_keyboard,
     chatting_keyboard,
     main_menu_keyboard,
+    onboarding_gender_keyboard,
 )
-from bot.states import AppealState, DirectMessageState
+from bot.states import AppealState, DirectMessageState, OnboardingState
 from core.security import sanitize_text
 from database.repository import Repository
 from services import SessionService, UserService, notify_admins
@@ -80,7 +83,81 @@ async def cmd_start(
         )
         return
 
+    # 3-step onboarding for new users (Gender -> Age -> Name)
+    if user.gender == "unspecified":
+        await state.set_state(OnboardingState.waiting_gender)
+        await message.answer(
+            "👋 Hey! Welcome to Say Hello — so glad you're here! 😊\n\n"
+            "With Say Hello you can:\n\n"
+            "• Discover people near you\n"
+            "• Jump into anonymous chats 🎲\n"
+            "• Make new friends and chat freely 💬\n\n"
+            "To get started, just let us know — are you a Guy or a Girl? 👇",
+            reply_markup=onboarding_gender_keyboard(),
+        )
+        return
+
     await message.answer(WELCOME_TEXT, reply_markup=main_menu_keyboard())
+
+
+_ONBOARD_LINK_RE = re.compile(r"(https?://|t\.me/|@)", re.IGNORECASE)
+
+
+@router.message(OnboardingState.waiting_gender)
+async def on_onboard_gender(
+    message: Message, state: FSMContext, user_service: UserService
+) -> None:
+    if not message.from_user or not message.text:
+        return
+    txt = message.text.lower()
+    if "girl" in txt or "female" in txt:
+        gender = "female"
+    elif "guy" in txt or "male" in txt:
+        gender = "male"
+    else:
+        await message.answer(
+            "❓ Please select your gender 👇",
+            reply_markup=onboarding_gender_keyboard(),
+        )
+        return
+    await user_service.update_profile(message.from_user.id, gender=gender)
+    await state.set_state(OnboardingState.waiting_age)
+    await message.answer(
+        "👣 Step 2 of 3\n\n• Select your age from the list below 👇 or type it yourself",
+        reply_markup=age_grid_keyboard(),
+    )
+
+
+@router.message(OnboardingState.waiting_age)
+async def on_onboard_age(
+    message: Message, state: FSMContext, user_service: UserService
+) -> None:
+    if not message.from_user or not message.text:
+        return
+    raw = message.text.strip()
+    if not raw.isdigit() or not (1 <= int(raw) <= 120):
+        await message.answer("Please select or type a valid age number (1–120):")
+        return
+    await user_service.update_profile(message.from_user.id, age=int(raw))
+    await state.set_state(OnboardingState.waiting_name)
+    await message.answer("👣 Step 3 of 3\n\nWhat's your name? Please type it below:")
+
+
+@router.message(OnboardingState.waiting_name)
+async def on_onboard_name(
+    message: Message, state: FSMContext, user_service: UserService
+) -> None:
+    if not message.from_user or not message.text:
+        return
+    if _ONBOARD_LINK_RE.search(message.text):
+        await message.answer("Links and @usernames are not allowed. What's your name?")
+        return
+    await user_service.update_profile(message.from_user.id, nickname=message.text)
+    await state.clear()
+    await message.answer(
+        f"✏️ Name changed successfully ☑\n👋 {WELCOME_TEXT}",
+        reply_markup=main_menu_keyboard(),
+    )
 
 
 @router.message(DirectMessageState.waiting_anon_link_msg)
