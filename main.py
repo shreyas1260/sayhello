@@ -8,6 +8,7 @@ import uvicorn
 from admin.health import create_health_app
 from bot.handlers import (
     admin,
+    discovery,
     matching,
     messaging,
     profile,
@@ -104,6 +105,7 @@ async def main() -> None:
     dp.include_router(registration.router)
     dp.include_router(profile.router)
     dp.include_router(settings.router)
+    dp.include_router(discovery.router)
     dp.include_router(reports.router)
     dp.include_router(matching.router)
     dp.include_router(messaging.router)

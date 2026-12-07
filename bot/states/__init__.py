@@ -1,11 +1,13 @@
-"""FSM states for profile editing, settings, reporting, and broadcast confirmation."""
+"""FSM states for profile editing, settings, reporting, direct messages, and appeals."""
 
 from aiogram.fsm.state import State, StatesGroup
 
 
 class ProfileEditState(StatesGroup):
     waiting_nickname = State()
+    waiting_age = State()
     waiting_country = State()
+    waiting_photo = State()
 
 
 class SettingsEditState(StatesGroup):
@@ -19,3 +21,8 @@ class ReportState(StatesGroup):
 
 class AppealState(StatesGroup):
     waiting_appeal_text = State()
+
+
+class DirectMessageState(StatesGroup):
+    waiting_dm_text = State()
+    waiting_anon_link_msg = State()

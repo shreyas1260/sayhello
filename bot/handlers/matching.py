@@ -1,32 +1,50 @@
-"""Matchmaking, Cancel Search, Broaden Filters, Next, and Stop handlers."""
+"""MeChat-style /newchat chooser, Random/Guy/Girl matching, Secure Chat, Contact Profile, End Chat, Delete Messages."""
 
 import logging
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from bot.keyboards import (
     BTN_CANCEL_SEARCH,
-    BTN_FIND_SOMEONE,
+    BTN_CONTACT_PROFILE,
+    BTN_DELETE_MESSAGES,
+    BTN_END_CHAT,
+    BTN_NEW_CHAT,
     BTN_NEXT,
-    BTN_STOP,
+    BTN_SECURE_CHAT_OFF,
+    BTN_SECURE_CHAT_ON,
     CB_BROADEN_RANDOM,
+    CB_END_CHAT_NO,
+    CB_END_CHAT_YES,
     age_confirm_keyboard,
-    broaden_inline_keyboard,
     chatting_keyboard,
+    contact_profile_keyboard,
+    end_chat_confirm_keyboard,
     main_menu_keyboard,
+    new_chat_chooser_keyboard,
     searching_keyboard,
 )
+from database.repository import Repository
 from services import MatchingService, SessionService, UserService
 
 logger = logging.getLogger(__name__)
 router = Router(name="matching")
 
-SEARCHING_TEXT = "🔎 Searching for someone...\n\nPlease wait while we find you a stranger."
-MATCH_FOUND_TEXT = (
-    "🎉 Stranger found!\n\n"
-    "You are now connected.\n\n"
-    "Say hello and start chatting."
-)
+MATCH_FOUND_TEXT = "found partner for you! Say hi 👋 🗣"
+
+
+def _searching_text(same_age: bool) -> str:
+    sa_line = (
+        "⚙️ Same Age Search: ✅ Enabled - To Disable: /off"
+        if same_age
+        else "⚙️ Same Age Search: 📴 Disabled - To Enable: /on"
+    )
+    return (
+        "🔎 Searching for your anonymous contact -Random Search\n"
+        "⏳ Please wait up to 2 minutes.\n"
+        f"{sa_line}"
+    )
 
 
 async def _start_search(
@@ -57,29 +75,24 @@ async def _start_search(
             reply_markup=age_confirm_keyboard(),
         )
         return
-    if res.status == "already_chatting":
+    if res.status == "already_chatting" and res.session:
         await message.answer(
-            "💬 You are already in a chat. Tap ⏭ Next or 🛑 Stop.",
-            reply_markup=chatting_keyboard(),
+            "💬 You are already in a chat.",
+            reply_markup=chatting_keyboard(secure_chat=res.session.secure_chat),
         )
         return
     if res.status in {"waiting", "already_waiting"}:
-        await message.answer(SEARCHING_TEXT, reply_markup=searching_keyboard())
-        if res.user:
-            prefs = await user_service.get_preferences(res.user.id)
-            if prefs.matching_mode == "preferences":
-                await message.answer(
-                    "Using preference filters. You can broaden to random matching anytime:",
-                    reply_markup=broaden_inline_keyboard(),
-                )
+        same_age = res.user.same_age_search if res.user else False
+        await message.answer(_searching_text(same_age), reply_markup=searching_keyboard())
         return
 
-    if res.status == "matched" and res.partner:
+    if res.status == "matched" and res.partner and res.session:
+        kb = chatting_keyboard(secure_chat=res.session.secure_chat)
         try:
             await bot.send_message(
                 chat_id=res.partner.telegram_id,
                 text=MATCH_FOUND_TEXT,
-                reply_markup=chatting_keyboard(),
+                reply_markup=kb,
             )
         except (TelegramForbiddenError, TelegramBadRequest) as exc:
             logger.warning("Matched partner unreachable: %s", exc)
@@ -89,34 +102,64 @@ async def _start_search(
             )
             return
 
-        await message.answer(MATCH_FOUND_TEXT, reply_markup=chatting_keyboard())
+        await message.answer(MATCH_FOUND_TEXT, reply_markup=kb)
 
 
-async def _notify_partner_left(bot: Bot, partner_telegram_id: int, text: str) -> None:
-    try:
-        await bot.send_message(
-            chat_id=partner_telegram_id,
-            text=text,
-            reply_markup=main_menu_keyboard(),
-        )
-    except (TelegramForbiddenError, TelegramBadRequest) as exc:
-        logger.info("Could not notify former partner %s: %s", partner_telegram_id, exc)
-
-
-@router.message(F.text == BTN_FIND_SOMEONE)
-async def on_find_someone(
+@router.message(Command("newchat"))
+@router.message(F.text == BTN_NEW_CHAT)
+async def on_new_chat(
     message: Message,
+    user_service: UserService,
+    session_service: SessionService,
+) -> None:
+    if not message.from_user:
+        return
+    user = await user_service.get_user(message.from_user.id)
+    if not user or not user.age_confirmed:
+        await message.answer("Please send /start and confirm 18+ first.")
+        return
+    active = await session_service.get_active_partner(message.from_user.id)
+    if active:
+        _, _, session = active
+        await message.answer(
+            "💬 You are already in an active chat.",
+            reply_markup=chatting_keyboard(secure_chat=session.secure_chat),
+        )
+        return
+    await message.answer(
+        "Choose who you want to chat with",
+        reply_markup=new_chat_chooser_keyboard(),
+    )
+
+
+@router.callback_query(F.data.startswith("mc_match:"))
+async def cb_choose_match_mode(
+    callback: CallbackQuery,
     bot: Bot,
     matching_service: MatchingService,
     session_service: SessionService,
     user_service: UserService,
 ) -> None:
-    if not message.from_user:
+    if not callback.from_user or not callback.message or not callback.data:
         return
+    pref = callback.data.split(":", 1)[1]
+    user = await user_service.get_user(callback.from_user.id)
+    if not user:
+        await callback.answer("Please send /start first.", show_alert=True)
+        return
+    if pref == "random":
+        await user_service.update_preferences(
+            user.id, preferred_gender="any", matching_mode="random"
+        )
+    else:
+        await user_service.update_preferences(
+            user.id, preferred_gender=pref, matching_mode="preferences"
+        )
+    await callback.answer()
     await _start_search(
-        message,
+        callback.message,
         bot,
-        message.from_user.id,
+        callback.from_user.id,
         matching_service,
         session_service,
         user_service,
@@ -160,6 +203,175 @@ async def on_cancel_search(
     await message.answer(txt, reply_markup=main_menu_keyboard())
 
 
+@router.message(F.text.in_({BTN_SECURE_CHAT_OFF, BTN_SECURE_CHAT_ON}))
+async def on_toggle_secure_chat(
+    message: Message, session_service: SessionService
+) -> None:
+    if not message.from_user:
+        return
+    new_state = await session_service.toggle_secure_chat(message.from_user.id)
+    if new_state is None:
+        await message.answer("You are not in an active chat.", reply_markup=main_menu_keyboard())
+        return
+    if new_state:
+        await message.answer(
+            "🤖 Chat Notice 👇\n"
+            "✅ Private chat activated! - When activated, your sent media will no longer "
+            "have the ability to be forwarded, screenshot, or saved by contact!",
+            reply_markup=chatting_keyboard(secure_chat=True),
+        )
+    else:
+        await message.answer(
+            "🤖 Chat Notice 👇\n🔓 Private chat deactivated.",
+            reply_markup=chatting_keyboard(secure_chat=False),
+        )
+
+
+@router.message(F.text == BTN_CONTACT_PROFILE)
+async def on_contact_profile(
+    message: Message, bot: Bot, session_service: SessionService
+) -> None:
+    if not message.from_user:
+        return
+    active = await session_service.get_active_partner(message.from_user.id)
+    if not active:
+        await message.answer("You are not in an active chat.", reply_markup=main_menu_keyboard())
+        return
+    _, partner, _ = active
+    city = partner.country if partner.country != "unspecified" else "❓"
+    age = partner.age if partner.age is not None else "❓"
+    card_text = (
+        f"Name: {partner.nickname}\n"
+        f"Age: {age}\n"
+        f"City: {city}\n"
+        "Online(Chatting 🗣)\n"
+        f"🆔 /user_{partner.id}"
+    )
+    kb = contact_profile_keyboard(partner.id, partner.likes_count)
+    if partner.photo_file_id:
+        await message.answer_photo(photo=partner.photo_file_id, caption=card_text, reply_markup=kb)
+    else:
+        await message.answer(f"[No Photo]\n\n{card_text}", reply_markup=kb)
+
+    if partner.profile_view_alarm:
+        try:
+            await bot.send_message(
+                chat_id=partner.telegram_id,
+                text="👀 Your chat partner viewed your profile in the «Say Hello» bot!",
+            )
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+
+
+@router.message(F.text == BTN_DELETE_MESSAGES)
+async def on_delete_messages_btn(
+    message: Message, session_service: SessionService
+) -> None:
+    if not message.from_user:
+        return
+    active = await session_service.get_active_partner(message.from_user.id)
+    if not active:
+        await message.answer("You are not in an active chat.", reply_markup=main_menu_keyboard())
+        return
+    _, partner, _ = active
+    await message.answer(
+        f"To delete all messages from your chat and messages sent by you from contact's chat, "
+        f"tap /delet_messages_{partner.id} or type deleteall."
+    )
+
+
+@router.message(F.text.startswith("/delet_messages_"))
+async def cmd_delete_messages_after_chat(
+    message: Message, bot: Bot, repo: Repository, user_service: UserService
+) -> None:
+    if not message.from_user or not message.text:
+        return
+    raw_id = message.text.replace("/delet_messages_", "", 1).strip()
+    if not raw_id.isdigit():
+        return
+    partner_id = int(raw_id)
+    user = await user_service.get_user(message.from_user.id)
+    partner = await repo.get_user_by_id(partner_id)
+    if not user or not partner:
+        return
+    msgs = await repo.get_recent_session_messages_for_partner(user.id, partner.id)
+    deleted = 0
+    for m in msgs:
+        try:
+            await bot.delete_message(chat_id=partner.telegram_id, message_id=m.receiver_message_id)
+            deleted += 1
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+    await message.answer(f"🗑 Deleted {deleted} of your sent messages from your partner's chat.")
+
+
+@router.message(F.text == BTN_END_CHAT)
+async def on_end_chat_prompt(
+    message: Message, matching_service: MatchingService, session_service: SessionService
+) -> None:
+    if not message.from_user:
+        return
+    active = await session_service.get_active_partner(message.from_user.id)
+    if not active:
+        removed = await matching_service.cancel_search(message.from_user.id)
+        txt = "❌ Search cancelled." if removed else "You are not in an active chat."
+        await message.answer(txt, reply_markup=main_menu_keyboard())
+        return
+    await message.answer(
+        "🤖 Chat Notice 👇\nAre you sure you want to close this chat?",
+        reply_markup=end_chat_confirm_keyboard(),
+    )
+
+
+@router.callback_query(F.data == CB_END_CHAT_NO)
+async def cb_end_chat_continue(callback: CallbackQuery) -> None:
+    await callback.answer("Continuing chat!")
+
+
+@router.callback_query(F.data == CB_END_CHAT_YES)
+async def cb_end_chat_confirm(
+    callback: CallbackQuery,
+    bot: Bot,
+    session_service: SessionService,
+    user_service: UserService,
+) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    me = await user_service.get_user(callback.from_user.id)
+    stop_res = await session_service.stop_chat(callback.from_user.id, reason="stopped")
+    await callback.answer()
+    if not stop_res.ended or not me:
+        await callback.message.answer("Chat already ended.", reply_markup=main_menu_keyboard())
+        return
+
+    if stop_res.partner:
+        try:
+            await bot.send_message(
+                chat_id=stop_res.partner.telegram_id,
+                text=(
+                    f"User /user_{me.id} has left the chat.\n"
+                    f"💬 /newchat\n"
+                    f"🗑 You can delete messages you sent within 30 minutes after the chat ends. "
+                    f"/delet_messages_{me.id}"
+                ),
+                reply_markup=main_menu_keyboard(),
+            )
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+
+        await callback.message.answer(
+            f"You left the chat with /user_{stop_res.partner.id}\n"
+            f"💬 /newchat\n"
+            f"🗑 You can delete messages you sent within 30 minutes after the chat ends. "
+            f"/delet_messages_{stop_res.partner.id}",
+            reply_markup=main_menu_keyboard(),
+        )
+        await callback.message.answer(
+            "Choose who you want to chat with",
+            reply_markup=new_chat_chooser_keyboard(),
+        )
+
+
 @router.message(F.text == BTN_NEXT)
 async def on_next(
     message: Message,
@@ -170,42 +382,17 @@ async def on_next(
 ) -> None:
     if not message.from_user:
         return
+    me = await user_service.get_user(message.from_user.id)
     stop_res = await session_service.stop_chat(message.from_user.id, reason="next")
-    if stop_res.ended and stop_res.partner:
-        await _notify_partner_left(
-            bot,
-            stop_res.partner.telegram_id,
-            "👋 Your partner disconnected.",
-        )
-    await _start_search(
-        message,
-        bot,
-        message.from_user.id,
-        matching_service,
-        session_service,
-        user_service,
-    )
-
-
-@router.message(F.text == BTN_STOP)
-async def on_stop(
-    message: Message,
-    bot: Bot,
-    matching_service: MatchingService,
-    session_service: SessionService,
-) -> None:
-    if not message.from_user:
-        return
-    stop_res = await session_service.stop_chat(message.from_user.id, reason="stopped")
-    if stop_res.ended:
-        if stop_res.partner:
-            await _notify_partner_left(
-                bot,
-                stop_res.partner.telegram_id,
-                "👋 Your partner ended the chat.",
+    if stop_res.ended and stop_res.partner and me:
+        try:
+            await bot.send_message(
+                chat_id=stop_res.partner.telegram_id,
+                text=f"User /user_{me.id} has left the chat. 💬 /newchat",
+                reply_markup=main_menu_keyboard(),
             )
-        await message.answer("🛑 Chat ended.", reply_markup=main_menu_keyboard())
-        return
-    removed = await matching_service.cancel_search(message.from_user.id)
-    txt = "❌ Search cancelled." if removed else "You are not in an active chat."
-    await message.answer(txt, reply_markup=main_menu_keyboard())
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+    await _start_search(
+        message, bot, message.from_user.id, matching_service, session_service, user_service
+    )

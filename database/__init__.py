@@ -1,5 +1,5 @@
 from .connection import PostgresDatabase, SqliteDatabase
-from .models import AdminStats, ChatSession, Report, User, UserPreferences
+from .models import AdminStats, ChatSession, RelayedMessage, Report, User, UserPreferences
 from .repository import PostgresRepository, Repository, SqliteRepository
 
 __all__ = [
@@ -7,6 +7,7 @@ __all__ = [
     "ChatSession",
     "PostgresDatabase",
     "PostgresRepository",
+    "RelayedMessage",
     "Report",
     "Repository",
     "SqliteDatabase",

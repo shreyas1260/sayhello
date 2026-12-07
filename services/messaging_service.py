@@ -56,7 +56,7 @@ class MessagingService:
         if not active:
             return DeliveryResult(status="no_active_session")
 
-        user, partner, _ = active
+        user, partner, session = active
 
         if not is_supported_message(message, allow_documents=self._allow_documents):
             return DeliveryResult(
@@ -73,11 +73,21 @@ class MessagingService:
                 )
 
         try:
-            await bot.copy_message(
+            copied = await bot.copy_message(
                 chat_id=partner.telegram_id,
                 from_chat_id=message.from_user.id,
                 message_id=message.message_id,
+                protect_content=session.secure_chat,
             )
+            copied_id = getattr(copied, "message_id", None)
+            if isinstance(copied_id, int):
+                await self._sessions._repo.save_relayed_message(
+                    session_id=session.id,
+                    sender_id=user.id,
+                    sender_message_id=message.message_id,
+                    receiver_id=partner.id,
+                    receiver_message_id=copied_id,
+                )
             return DeliveryResult(
                 status="delivered", partner_telegram_id=partner.telegram_id
             )

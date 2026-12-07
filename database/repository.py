@@ -1,15 +1,41 @@
 """Repository implementations for SQLite (local/tests) and PostgreSQL (Supabase)."""
 
 import json
+import math
+import secrets
 from typing import Protocol
 import aiosqlite
 from .connection import PostgresDatabase, SqliteDatabase
-from .models import AdminStats, ChatSession, Report, User, UserPreferences
+from .models import AdminStats, ChatSession, RelayedMessage, Report, User, UserPreferences
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def _is_profile_complete(u: User) -> bool:
+    return bool(
+        u.nickname
+        and u.nickname != "Stranger"
+        and u.gender in {"male", "female", "other"}
+        and u.age is not None
+        and u.country
+        and u.country != "unspecified"
+        and u.photo_file_id
+    )
 
 
 def _prefs_compatible(
     me: User, my_p: UserPreferences, other: User, other_p: UserPreferences
 ) -> bool:
+    if (me.same_age_search or other.same_age_search) and me.age and other.age:
+        if abs(me.age - other.age) > 5:
+            return False
     if my_p.matching_mode == "preferences":
         if my_p.preferred_gender != "any" and other.gender != my_p.preferred_gender:
             return False
@@ -88,6 +114,7 @@ class Repository(Protocol):
 
 
 def _sqlite_row_to_user(row: aiosqlite.Row) -> User:
+    keys = row.keys()
     return User(
         id=row["id"],
         telegram_id=row["telegram_id"],
@@ -99,10 +126,25 @@ def _sqlite_row_to_user(row: aiosqlite.Row) -> User:
         updated_at=row["updated_at"],
         last_seen=row["last_seen"],
         account_status=row["account_status"],
+        age=row["age"] if "age" in keys else None,
+        latitude=row["latitude"] if "latitude" in keys else None,
+        longitude=row["longitude"] if "longitude" in keys else None,
+        photo_file_id=row["photo_file_id"] if "photo_file_id" in keys else None,
+        likes_count=row["likes_count"] if "likes_count" in keys else 0,
+        like_active=bool(row["like_active"]) if "like_active" in keys else True,
+        same_age_search=bool(row["same_age_search"]) if "same_age_search" in keys else False,
+        silent_mode_until=row["silent_mode_until"] if "silent_mode_until" in keys else None,
+        profile_view_alarm=bool(row["profile_view_alarm"]) if "profile_view_alarm" in keys else True,
+        profile_like_alarm=bool(row["profile_like_alarm"]) if "profile_like_alarm" in keys else True,
+        profile_completed_rewarded=bool(row["profile_completed_rewarded"]) if "profile_completed_rewarded" in keys else False,
+        anon_link_code=row["anon_link_code"] if "anon_link_code" in keys else None,
+        coins=row["coins"] if "coins" in keys else 0,
+        referred_by=row["referred_by"] if "referred_by" in keys else None,
     )
 
 
 def _sqlite_row_to_session(row: aiosqlite.Row) -> ChatSession:
+    keys = row.keys()
     return ChatSession(
         id=row["id"],
         user_one_id=row["user_one_id"],
@@ -111,6 +153,7 @@ def _sqlite_row_to_session(row: aiosqlite.Row) -> ChatSession:
         ended_at=row["ended_at"],
         session_status=row["session_status"],
         end_reason=row["end_reason"],
+        secure_chat=bool(row["secure_chat"]) if "secure_chat" in keys else False,
     )
 
 
@@ -201,18 +244,40 @@ class SqliteRepository:
         nickname: str | None = None,
         gender: str | None = None,
         country: str | None = None,
+        age: int | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        photo_file_id: str | None = None,
+        same_age_search: bool | None = None,
+        like_active: bool | None = None,
+        profile_view_alarm: bool | None = None,
+        profile_like_alarm: bool | None = None,
+        silent_mode_until: str | None = None,
     ) -> User | None:
         fields = []
         params: list[object] = []
-        if nickname is not None:
-            fields.append("nickname = ?")
-            params.append(nickname)
-        if gender is not None:
-            fields.append("gender = ?")
-            params.append(gender)
-        if country is not None:
-            fields.append("country = ?")
-            params.append(country)
+        for col, val in (
+            ("nickname", nickname),
+            ("gender", gender),
+            ("country", country),
+            ("age", age),
+            ("latitude", latitude),
+            ("longitude", longitude),
+            ("photo_file_id", photo_file_id),
+            ("silent_mode_until", silent_mode_until),
+        ):
+            if val is not None:
+                fields.append(f"{col} = ?")
+                params.append(val)
+        for col, bval in (
+            ("same_age_search", same_age_search),
+            ("like_active", like_active),
+            ("profile_view_alarm", profile_view_alarm),
+            ("profile_like_alarm", profile_like_alarm),
+        ):
+            if bval is not None:
+                fields.append(f"{col} = ?")
+                params.append(1 if bval else 0)
         if not fields:
             return await self.get_user_by_telegram_id(telegram_id)
         fields.append("updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
@@ -221,7 +286,22 @@ class SqliteRepository:
         async with self._db.immediate_tx() as conn:
             cur = await conn.execute(sql, tuple(params))
             row = await cur.fetchone()
-            return _sqlite_row_to_user(row) if row else None
+            if not row:
+                return None
+            u = _sqlite_row_to_user(row)
+            if not u.profile_completed_rewarded and _is_profile_complete(u):
+                cur2 = await conn.execute(
+                    """
+                    UPDATE users
+                    SET profile_completed_rewarded = 1, coins = coins + 5
+                    WHERE id = ?
+                    RETURNING *
+                    """,
+                    (u.id,),
+                )
+                row2 = await cur2.fetchone()
+                return _sqlite_row_to_user(row2)
+            return u
 
     async def soft_delete_user(self, telegram_id: int) -> bool:
         async with self._db.immediate_tx() as conn:
@@ -702,6 +782,257 @@ class SqliteRepository:
         rows = await cur.fetchall()
         return [_sqlite_row_to_session(r) for r in rows]
 
+    async def set_session_secure_chat(self, session_id: int, enabled: bool) -> bool:
+        async with self._db.immediate_tx() as conn:
+            cur = await conn.execute(
+                "UPDATE chat_sessions SET secure_chat = ? WHERE id = ? AND session_status = 'active'",
+                (1 if enabled else 0, session_id),
+            )
+            return cur.rowcount > 0
+
+    async def save_relayed_message(
+        self,
+        session_id: int,
+        sender_id: int,
+        sender_message_id: int,
+        receiver_id: int,
+        receiver_message_id: int,
+    ) -> None:
+        async with self._db.immediate_tx() as conn:
+            await conn.execute(
+                """
+                INSERT INTO relayed_messages
+                    (session_id, sender_id, sender_message_id, receiver_id, receiver_message_id)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (session_id, sender_id, sender_message_id, receiver_id, receiver_message_id),
+            )
+
+    async def get_relayed_messages_for_deletion(
+        self, session_id: int, sender_id: int, limit: int = 100
+    ) -> list[RelayedMessage]:
+        cur = await self._db.conn.execute(
+            """
+            SELECT * FROM relayed_messages
+            WHERE session_id = ? AND sender_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (session_id, sender_id, limit),
+        )
+        rows = await cur.fetchall()
+        return [
+            RelayedMessage(
+                id=r["id"],
+                session_id=r["session_id"],
+                sender_id=r["sender_id"],
+                sender_message_id=r["sender_message_id"],
+                receiver_id=r["receiver_id"],
+                receiver_message_id=r["receiver_message_id"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    async def get_recent_session_messages_for_partner(
+        self, sender_id: int, partner_id: int, limit: int = 100
+    ) -> list[RelayedMessage]:
+        cur = await self._db.conn.execute(
+            """
+            SELECT * FROM relayed_messages
+            WHERE sender_id = ? AND receiver_id = ?
+              AND (julianday('now') - julianday(created_at)) * 1440.0 <= 30.0
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (sender_id, partner_id, limit),
+        )
+        rows = await cur.fetchall()
+        return [
+            RelayedMessage(
+                id=r["id"],
+                session_id=r["session_id"],
+                sender_id=r["sender_id"],
+                sender_message_id=r["sender_message_id"],
+                receiver_id=r["receiver_id"],
+                receiver_message_id=r["receiver_message_id"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    async def toggle_like(self, liker_id: int, liked_id: int) -> tuple[bool, int]:
+        if liker_id == liked_id:
+            return False, 0
+        async with self._db.immediate_tx() as conn:
+            cur = await conn.execute(
+                "SELECT 1 FROM profile_likes WHERE liker_id = ? AND liked_id = ?",
+                (liker_id, liked_id),
+            )
+            exists = await cur.fetchone()
+            if exists:
+                await conn.execute(
+                    "DELETE FROM profile_likes WHERE liker_id = ? AND liked_id = ?",
+                    (liker_id, liked_id),
+                )
+                await conn.execute(
+                    "UPDATE users SET likes_count = MAX(0, likes_count - 1) WHERE id = ?",
+                    (liked_id,),
+                )
+                liked_now = False
+            else:
+                await conn.execute(
+                    "INSERT INTO profile_likes (liker_id, liked_id) VALUES (?, ?)",
+                    (liker_id, liked_id),
+                )
+                await conn.execute(
+                    "UPDATE users SET likes_count = likes_count + 1 WHERE id = ?",
+                    (liked_id,),
+                )
+                liked_now = True
+            cur2 = await conn.execute(
+                "SELECT likes_count FROM users WHERE id = ?", (liked_id,)
+            )
+            cnt = (await cur2.fetchone())[0]
+            return liked_now, cnt
+
+    async def list_likers(self, user_id: int, limit: int = 20) -> list[User]:
+        cur = await self._db.conn.execute(
+            """
+            SELECT u.* FROM profile_likes pl
+            JOIN users u ON u.id = pl.liker_id
+            WHERE pl.liked_id = ? AND u.account_status = 'active'
+            ORDER BY pl.created_at DESC
+            LIMIT ?
+            """,
+            (user_id, limit),
+        )
+        return [_sqlite_row_to_user(r) for r in await cur.fetchall()]
+
+    async def add_contact(self, owner_id: int, contact_id: int) -> None:
+        if owner_id == contact_id:
+            return
+        async with self._db.immediate_tx() as conn:
+            await conn.execute(
+                "INSERT OR IGNORE INTO user_contacts (owner_id, contact_id) VALUES (?, ?)",
+                (owner_id, contact_id),
+            )
+
+    async def list_contacts(self, owner_id: int, limit: int = 20) -> list[User]:
+        cur = await self._db.conn.execute(
+            """
+            SELECT u.* FROM user_contacts uc
+            JOIN users u ON u.id = uc.contact_id
+            WHERE uc.owner_id = ? AND u.account_status = 'active'
+            ORDER BY uc.created_at DESC
+            LIMIT ?
+            """,
+            (owner_id, limit),
+        )
+        return [_sqlite_row_to_user(r) for r in await cur.fetchall()]
+
+    async def list_blocked_users(self, blocker_id: int, limit: int = 20) -> list[User]:
+        cur = await self._db.conn.execute(
+            """
+            SELECT u.* FROM blocked_users b
+            JOIN users u ON u.id = b.blocked_id
+            WHERE b.blocker_id = ?
+            ORDER BY b.created_at DESC
+            LIMIT ?
+            """,
+            (blocker_id, limit),
+        )
+        return [_sqlite_row_to_user(r) for r in await cur.fetchall()]
+
+    async def browse_users(
+        self, viewer_id: int, category: str = "ready", limit: int = 10, offset: int = 0
+    ) -> list[User]:
+        order = "u.last_seen DESC"
+        extra = ""
+        if category == "popular":
+            order = "u.likes_count DESC, u.last_seen DESC"
+        elif category == "new":
+            order = "u.created_at DESC"
+        elif category == "ready":
+            extra = """
+              AND NOT EXISTS (
+                  SELECT 1 FROM chat_sessions cs
+                  WHERE cs.session_status = 'active'
+                    AND (cs.user_one_id = u.id OR cs.user_two_id = u.id)
+              )
+            """
+        cur = await self._db.conn.execute(
+            f"""
+            SELECT u.* FROM users u
+            WHERE u.id != ?
+              AND u.account_status = 'active'
+              AND u.age_confirmed = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_users b
+                  WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+                     OR (b.blocker_id = u.id AND b.blocked_id = ?)
+              )
+              {extra}
+            ORDER BY {order}
+            LIMIT ? OFFSET ?
+            """,
+            (viewer_id, viewer_id, viewer_id, limit, offset),
+        )
+        return [_sqlite_row_to_user(r) for r in await cur.fetchall()]
+
+    async def nearby_users(
+        self, viewer: User, gender_filter: str = "any", limit: int = 10
+    ) -> list[tuple[User, float]]:
+        if viewer.latitude is None or viewer.longitude is None:
+            return []
+        cur = await self._db.conn.execute(
+            """
+            SELECT u.* FROM users u
+            WHERE u.id != ?
+              AND u.account_status = 'active'
+              AND u.age_confirmed = 1
+              AND u.latitude IS NOT NULL
+              AND u.longitude IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_users b
+                  WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+                     OR (b.blocker_id = u.id AND b.blocked_id = ?)
+              )
+            """,
+            (viewer.id, viewer.id, viewer.id),
+        )
+        results: list[tuple[User, float]] = []
+        for row in await cur.fetchall():
+            u = _sqlite_row_to_user(row)
+            if gender_filter != "any" and u.gender != gender_filter:
+                continue
+            dist = _haversine_km(viewer.latitude, viewer.longitude, u.latitude, u.longitude)
+            results.append((u, round(dist, 1)))
+        results.sort(key=lambda pair: pair[1])
+        return results[:limit]
+
+    async def get_or_create_anon_link(self, user_id: int) -> str:
+        cur = await self._db.conn.execute(
+            "SELECT anon_link_code FROM users WHERE id = ?", (user_id,)
+        )
+        row = await cur.fetchone()
+        if row and row["anon_link_code"]:
+            return row["anon_link_code"]
+        code = secrets.token_urlsafe(8)
+        async with self._db.immediate_tx() as conn:
+            await conn.execute(
+                "UPDATE users SET anon_link_code = ? WHERE id = ?", (code, user_id)
+            )
+        return code
+
+    async def get_user_by_anon_code(self, code: str) -> User | None:
+        cur = await self._db.conn.execute(
+            "SELECT * FROM users WHERE anon_link_code = ? AND account_status = 'active'",
+            (code,),
+        )
+        row = await cur.fetchone()
+        return _sqlite_row_to_user(row) if row else None
+
 
 def _pg_row_to_user(row) -> User:
     return User(
@@ -715,6 +1046,20 @@ def _pg_row_to_user(row) -> User:
         updated_at=row["updated_at"].isoformat(),
         last_seen=row["last_seen"].isoformat(),
         account_status=row["account_status"],
+        age=row.get("age"),
+        latitude=row.get("latitude"),
+        longitude=row.get("longitude"),
+        photo_file_id=row.get("photo_file_id"),
+        likes_count=row.get("likes_count", 0),
+        like_active=bool(row.get("like_active", True)),
+        same_age_search=bool(row.get("same_age_search", False)),
+        silent_mode_until=row["silent_mode_until"].isoformat() if row.get("silent_mode_until") else None,
+        profile_view_alarm=bool(row.get("profile_view_alarm", True)),
+        profile_like_alarm=bool(row.get("profile_like_alarm", True)),
+        profile_completed_rewarded=bool(row.get("profile_completed_rewarded", False)),
+        anon_link_code=row.get("anon_link_code"),
+        coins=row.get("coins", 0),
+        referred_by=row.get("referred_by"),
     )
 
 
@@ -727,6 +1072,7 @@ def _pg_row_to_session(row) -> ChatSession:
         ended_at=row["ended_at"].isoformat() if row["ended_at"] else None,
         session_status=row["session_status"],
         end_reason=row["end_reason"],
+        secure_chat=bool(row.get("secure_chat", False)),
     )
 
 
@@ -795,11 +1141,33 @@ class PostgresRepository:
         nickname: str | None = None,
         gender: str | None = None,
         country: str | None = None,
+        age: int | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        photo_file_id: str | None = None,
+        same_age_search: bool | None = None,
+        like_active: bool | None = None,
+        profile_view_alarm: bool | None = None,
+        profile_like_alarm: bool | None = None,
+        silent_mode_until: str | None = None,
     ) -> User | None:
         fields = []
         params: list[object] = []
         idx = 1
-        for col, val in (("nickname", nickname), ("gender", gender), ("country", country)):
+        for col, val in (
+            ("nickname", nickname),
+            ("gender", gender),
+            ("country", country),
+            ("age", age),
+            ("latitude", latitude),
+            ("longitude", longitude),
+            ("photo_file_id", photo_file_id),
+            ("same_age_search", same_age_search),
+            ("like_active", like_active),
+            ("profile_view_alarm", profile_view_alarm),
+            ("profile_like_alarm", profile_like_alarm),
+            ("silent_mode_until", silent_mode_until),
+        ):
             if val is not None:
                 fields.append(f"{col} = ${idx}")
                 params.append(val)
@@ -812,7 +1180,16 @@ class PostgresRepository:
             f"UPDATE users SET {', '.join(fields)} WHERE telegram_id = ${idx} RETURNING *",
             *params,
         )
-        return _pg_row_to_user(row) if row else None
+        if not row:
+            return None
+        u = _pg_row_to_user(row)
+        if not u.profile_completed_rewarded and _is_profile_complete(u):
+            row2 = await self._db.pool.fetchrow(
+                "UPDATE users SET profile_completed_rewarded = TRUE, coins = coins + 5 WHERE id = $1 RETURNING *",
+                u.id,
+            )
+            return _pg_row_to_user(row2)
+        return u
 
     async def soft_delete_user(self, telegram_id: int) -> bool:
         async with self._db.pool.acquire() as conn:
@@ -1264,3 +1641,257 @@ class PostgresRepository:
             limit,
         )
         return [_pg_row_to_session(r) for r in rows]
+
+    async def set_session_secure_chat(self, session_id: int, enabled: bool) -> bool:
+        res = await self._db.pool.execute(
+            "UPDATE chat_sessions SET secure_chat = $1 WHERE id = $2 AND session_status = 'active'",
+            enabled,
+            session_id,
+        )
+        return not res.endswith("0")
+
+    async def save_relayed_message(
+        self,
+        session_id: int,
+        sender_id: int,
+        sender_message_id: int,
+        receiver_id: int,
+        receiver_message_id: int,
+    ) -> None:
+        await self._db.pool.execute(
+            """
+            INSERT INTO relayed_messages
+                (session_id, sender_id, sender_message_id, receiver_id, receiver_message_id)
+            VALUES ($1, $2, $3, $4, $5)
+            """,
+            session_id,
+            sender_id,
+            sender_message_id,
+            receiver_id,
+            receiver_message_id,
+        )
+
+    async def get_relayed_messages_for_deletion(
+        self, session_id: int, sender_id: int, limit: int = 100
+    ) -> list[RelayedMessage]:
+        rows = await self._db.pool.fetch(
+            """
+            SELECT * FROM relayed_messages
+            WHERE session_id = $1 AND sender_id = $2
+            ORDER BY id DESC
+            LIMIT $3
+            """,
+            session_id,
+            sender_id,
+            limit,
+        )
+        return [
+            RelayedMessage(
+                id=r["id"],
+                session_id=r["session_id"],
+                sender_id=r["sender_id"],
+                sender_message_id=r["sender_message_id"],
+                receiver_id=r["receiver_id"],
+                receiver_message_id=r["receiver_message_id"],
+                created_at=r["created_at"].isoformat(),
+            )
+            for r in rows
+        ]
+
+    async def get_recent_session_messages_for_partner(
+        self, sender_id: int, partner_id: int, limit: int = 100
+    ) -> list[RelayedMessage]:
+        rows = await self._db.pool.fetch(
+            """
+            SELECT * FROM relayed_messages
+            WHERE sender_id = $1 AND receiver_id = $2
+              AND created_at >= NOW() - INTERVAL '30 minutes'
+            ORDER BY id DESC
+            LIMIT $3
+            """,
+            sender_id,
+            partner_id,
+            limit,
+        )
+        return [
+            RelayedMessage(
+                id=r["id"],
+                session_id=r["session_id"],
+                sender_id=r["sender_id"],
+                sender_message_id=r["sender_message_id"],
+                receiver_id=r["receiver_id"],
+                receiver_message_id=r["receiver_message_id"],
+                created_at=r["created_at"].isoformat(),
+            )
+            for r in rows
+        ]
+
+    async def toggle_like(self, liker_id: int, liked_id: int) -> tuple[bool, int]:
+        if liker_id == liked_id:
+            return False, 0
+        async with self._db.pool.acquire() as conn:
+            async with conn.transaction():
+                exists = await conn.fetchval(
+                    "SELECT 1 FROM profile_likes WHERE liker_id = $1 AND liked_id = $2",
+                    liker_id,
+                    liked_id,
+                )
+                if exists:
+                    await conn.execute(
+                        "DELETE FROM profile_likes WHERE liker_id = $1 AND liked_id = $2",
+                        liker_id,
+                        liked_id,
+                    )
+                    cnt = await conn.fetchval(
+                        "UPDATE users SET likes_count = GREATEST(0, likes_count - 1) WHERE id = $1 RETURNING likes_count",
+                        liked_id,
+                    )
+                    return False, cnt
+                await conn.execute(
+                    "INSERT INTO profile_likes (liker_id, liked_id) VALUES ($1, $2)",
+                    liker_id,
+                    liked_id,
+                )
+                cnt = await conn.fetchval(
+                    "UPDATE users SET likes_count = likes_count + 1 WHERE id = $1 RETURNING likes_count",
+                    liked_id,
+                )
+                return True, cnt
+
+    async def list_likers(self, user_id: int, limit: int = 20) -> list[User]:
+        rows = await self._db.pool.fetch(
+            """
+            SELECT u.* FROM profile_likes pl
+            JOIN users u ON u.id = pl.liker_id
+            WHERE pl.liked_id = $1 AND u.account_status = 'active'
+            ORDER BY pl.created_at DESC
+            LIMIT $2
+            """,
+            user_id,
+            limit,
+        )
+        return [_pg_row_to_user(r) for r in rows]
+
+    async def add_contact(self, owner_id: int, contact_id: int) -> None:
+        if owner_id != contact_id:
+            await self._db.pool.execute(
+                "INSERT INTO user_contacts (owner_id, contact_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                owner_id,
+                contact_id,
+            )
+
+    async def list_contacts(self, owner_id: int, limit: int = 20) -> list[User]:
+        rows = await self._db.pool.fetch(
+            """
+            SELECT u.* FROM user_contacts uc
+            JOIN users u ON u.id = uc.contact_id
+            WHERE uc.owner_id = $1 AND u.account_status = 'active'
+            ORDER BY uc.created_at DESC
+            LIMIT $2
+            """,
+            owner_id,
+            limit,
+        )
+        return [_pg_row_to_user(r) for r in rows]
+
+    async def list_blocked_users(self, blocker_id: int, limit: int = 20) -> list[User]:
+        rows = await self._db.pool.fetch(
+            """
+            SELECT u.* FROM blocked_users b
+            JOIN users u ON u.id = b.blocked_id
+            WHERE b.blocker_id = $1
+            ORDER BY b.created_at DESC
+            LIMIT $2
+            """,
+            blocker_id,
+            limit,
+        )
+        return [_pg_row_to_user(r) for r in rows]
+
+    async def browse_users(
+        self, viewer_id: int, category: str = "ready", limit: int = 10, offset: int = 0
+    ) -> list[User]:
+        order = "u.last_seen DESC"
+        extra = ""
+        if category == "popular":
+            order = "u.likes_count DESC, u.last_seen DESC"
+        elif category == "new":
+            order = "u.created_at DESC"
+        elif category == "ready":
+            extra = """
+              AND NOT EXISTS (
+                  SELECT 1 FROM chat_sessions cs
+                  WHERE cs.session_status = 'active'
+                    AND (cs.user_one_id = u.id OR cs.user_two_id = u.id)
+              )
+            """
+        rows = await self._db.pool.fetch(
+            f"""
+            SELECT u.* FROM users u
+            WHERE u.id != $1
+              AND u.account_status = 'active'
+              AND u.age_confirmed = TRUE
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_users b
+                  WHERE (b.blocker_id = $1 AND b.blocked_id = u.id)
+                     OR (b.blocker_id = u.id AND b.blocked_id = $1)
+              )
+              {extra}
+            ORDER BY {order}
+            LIMIT $2 OFFSET $3
+            """,
+            viewer_id,
+            limit,
+            offset,
+        )
+        return [_pg_row_to_user(r) for r in rows]
+
+    async def nearby_users(
+        self, viewer: User, gender_filter: str = "any", limit: int = 10
+    ) -> list[tuple[User, float]]:
+        if viewer.latitude is None or viewer.longitude is None:
+            return []
+        rows = await self._db.pool.fetch(
+            """
+            SELECT u.* FROM users u
+            WHERE u.id != $1
+              AND u.account_status = 'active'
+              AND u.age_confirmed = TRUE
+              AND u.latitude IS NOT NULL
+              AND u.longitude IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM blocked_users b
+                  WHERE (b.blocker_id = $1 AND b.blocked_id = u.id)
+                     OR (b.blocker_id = u.id AND b.blocked_id = $1)
+              )
+            """,
+            viewer.id,
+        )
+        results: list[tuple[User, float]] = []
+        for row in rows:
+            u = _pg_row_to_user(row)
+            if gender_filter != "any" and u.gender != gender_filter:
+                continue
+            dist = _haversine_km(viewer.latitude, viewer.longitude, u.latitude, u.longitude)
+            results.append((u, round(dist, 1)))
+        results.sort(key=lambda pair: pair[1])
+        return results[:limit]
+
+    async def get_or_create_anon_link(self, user_id: int) -> str:
+        code = await self._db.pool.fetchval(
+            "SELECT anon_link_code FROM users WHERE id = $1", user_id
+        )
+        if code:
+            return code
+        code = secrets.token_urlsafe(8)
+        await self._db.pool.execute(
+            "UPDATE users SET anon_link_code = $1 WHERE id = $2", code, user_id
+        )
+        return code
+
+    async def get_user_by_anon_code(self, code: str) -> User | None:
+        row = await self._db.pool.fetchrow(
+            "SELECT * FROM users WHERE anon_link_code = $1 AND account_status = 'active'",
+            code,
+        )
+        return _pg_row_to_user(row) if row else None

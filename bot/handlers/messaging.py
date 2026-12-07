@@ -1,10 +1,11 @@
-"""Anonymous text and media relay handler."""
+"""Anonymous text and media relay handler, including in-chat deleteall."""
 
 from aiogram import Router
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import Message
 from bot.keyboards import main_menu_keyboard, searching_keyboard
 from database.repository import Repository
-from services import MessagingService
+from services import MessagingService, SessionService
 
 router = Router(name="messaging")
 
@@ -13,6 +14,7 @@ router = Router(name="messaging")
 async def on_chat_message(
     message: Message,
     repo: Repository,
+    session_service: SessionService,
     messaging_service: MessagingService,
 ) -> None:
     if not message.from_user:
@@ -20,6 +22,27 @@ async def on_chat_message(
     if message.text and len(message.text) > 4096:
         await message.answer("⚠️ Message is too long (max 4096 characters).")
         return
+
+    if message.text and message.text.strip().lower() == "deleteall":
+        active = await session_service.get_active_partner(message.from_user.id)
+        if active:
+            user, partner, session = active
+            msgs = await repo.get_relayed_messages_for_deletion(
+                session.id, user.id, limit=100
+            )
+            deleted = 0
+            for m in msgs:
+                for cid, mid in (
+                    (user.telegram_id, m.sender_message_id),
+                    (partner.telegram_id, m.receiver_message_id),
+                ):
+                    try:
+                        await message.bot.delete_message(chat_id=cid, message_id=mid)
+                        deleted += 1
+                    except (TelegramForbiddenError, TelegramBadRequest):
+                        pass
+            await message.answer(f"🗑 Deleted {len(msgs)} sent messages from both sides.")
+            return
 
     result = await messaging_service.deliver_message(message.bot, message)
 
@@ -47,11 +70,11 @@ async def on_chat_message(
         return
     if await repo.is_in_queue(user.id):
         await message.answer(
-            "🔎 Still searching for someone... Please wait or tap ❌ Cancel Search.",
+            "🔎 Searching for your anonymous contact... Tap ❌ Cancel to stop.",
             reply_markup=searching_keyboard(),
         )
         return
     await message.answer(
-        "💬 You are not in a chat. Tap 🔍 Find Someone to meet a stranger.",
+        "Hmm… I didn't quite get that 🤔\nWelcome to Say Hello — Choose from the menu below /newchat",
         reply_markup=main_menu_keyboard(),
     )

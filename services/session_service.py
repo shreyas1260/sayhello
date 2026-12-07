@@ -70,3 +70,12 @@ class SessionService:
             await self._repo.block_user(user.id, partner.id)
         stop_res = await self.stop_chat(reporter_telegram_id, reason="reported")
         return report, stop_res
+
+    async def toggle_secure_chat(self, telegram_id: int) -> bool | None:
+        active = await self.get_active_partner(telegram_id)
+        if not active:
+            return None
+        _, _, session = active
+        new_state = not session.secure_chat
+        await self._repo.set_session_secure_chat(session.id, new_state)
+        return new_state

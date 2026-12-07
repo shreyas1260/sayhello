@@ -1,15 +1,23 @@
-"""Integration tests: Dispatcher flow, DB failure safety, MCP tools, and backups."""
+"""Integration tests: MeChat Dispatcher flow, Secure Chat, deleteall, Discovery, DB failure, MCP, and backups."""
 
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from aiogram import Dispatcher
-from aiogram.types import Chat, Message, Update, User as TgUser
+from aiogram.types import CallbackQuery, Chat, Message, Update, User as TgUser
 import pytest
-from bot.handlers import admin, matching, messaging, registration, start
-from bot.keyboards import BTN_FIND_SOMEONE, BTN_STOP
-from database import PostgresDatabase, SqliteDatabase, SqliteRepository
+from bot.handlers import (
+    admin,
+    discovery,
+    matching,
+    messaging,
+    profile,
+    registration,
+    start,
+)
+from bot.keyboards import BTN_END_CHAT, BTN_NEW_CHAT, BTN_SECURE_CHAT_OFF
+from database import PostgresDatabase, SqliteRepository
 from maintenance.mcp_server import mcp
 from scripts.backup_db import backup_database
 from services import (
@@ -34,8 +42,27 @@ def _make_text_update(update_id: int, user_id: int, text: str) -> Update:
     )
 
 
+def _make_cb_update(update_id: int, user_id: int, data: str) -> Update:
+    return Update(
+        update_id=update_id,
+        callback_query=CallbackQuery(
+            id=f"cb_{update_id}",
+            from_user=TgUser(id=user_id, is_bot=False, first_name="Test"),
+            chat_instance="ci",
+            data=data,
+            message=Message(
+                message_id=update_id,
+                date=datetime.now(timezone.utc),
+                chat=Chat(id=user_id, type="private"),
+                from_user=TgUser(id=999999, is_bot=True, first_name="Bot"),
+                text="prompt",
+            ),
+        ),
+    )
+
+
 @pytest.mark.asyncio
-async def test_dispatcher_end_to_end_two_users(repo: SqliteRepository):
+async def test_dispatcher_mechat_flow_secure_chat_and_deleteall(repo: SqliteRepository):
     dp = Dispatcher()
     user_service = UserService(repo)
     matching_service = MatchingService(repo)
@@ -56,32 +83,97 @@ async def test_dispatcher_end_to_end_two_users(repo: SqliteRepository):
     dp.include_router(admin.router)
     dp.include_router(start.router)
     dp.include_router(registration.router)
+    dp.include_router(profile.router)
+    dp.include_router(discovery.router)
     dp.include_router(matching.router)
     dp.include_router(messaging.router)
 
     bot = AsyncMock()
     bot.id = 123456
+    bot.copy_message.return_value = SimpleNamespace(message_id=501)
 
-    # Both users /start and confirm 18+
     await dp.feed_update(bot, _make_text_update(1, 101, "/start"))
     await dp.feed_update(bot, _make_text_update(2, 102, "/start"))
     await user_service.confirm_age(101)
     await user_service.confirm_age(102)
 
-    # Both users press Find Someone -> matched
-    await dp.feed_update(bot, _make_text_update(3, 101, BTN_FIND_SOMEONE))
-    await dp.feed_update(bot, _make_text_update(4, 102, BTN_FIND_SOMEONE))
+    # Chooser -> Random match
+    await dp.feed_update(bot, _make_text_update(3, 101, BTN_NEW_CHAT))
+    await dp.feed_update(bot, _make_cb_update(4, 101, "mc_match:random"))
+    await dp.feed_update(bot, _make_cb_update(5, 102, "mc_match:random"))
     assert (await session_service.get_active_partner(101))[1].telegram_id == 102
 
-    # User 101 sends anonymous text -> copied to 102
-    await dp.feed_update(bot, _make_text_update(5, 101, "Hello from 101"))
+    # Activate Secure Chat -> copy_message uses protect_content=True
+    await dp.feed_update(bot, _make_text_update(6, 101, BTN_SECURE_CHAT_OFF))
+    await dp.feed_update(bot, _make_text_update(7, 101, "Secret hello"))
     bot.copy_message.assert_awaited_once_with(
-        chat_id=102, from_chat_id=101, message_id=5
+        chat_id=102, from_chat_id=101, message_id=7, protect_content=True
     )
 
-    # User 101 presses Stop -> session ended
-    await dp.feed_update(bot, _make_text_update(6, 101, BTN_STOP))
+    # deleteall deletes relayed message from both sides
+    await dp.feed_update(bot, _make_text_update(8, 101, "deleteall"))
+    assert bot.delete_message.await_count == 2
+
+    # End Chat confirmation -> ends session
+    await dp.feed_update(bot, _make_text_update(9, 101, BTN_END_CHAT))
+    await dp.feed_update(bot, _make_cb_update(10, 101, "mc_end:yes"))
     assert await session_service.get_active_partner(101) is None
+
+
+@pytest.mark.asyncio
+async def test_profile_completion_reward_same_age_and_discovery(repo: SqliteRepository):
+    users = UserService(repo)
+    matching = MatchingService(repo)
+
+    u1, _ = await users.register_or_get(201)
+    u2, _ = await users.register_or_get(202)
+    await users.confirm_age(201)
+    await users.confirm_age(202)
+
+    # Minimum age 18 enforced
+    with pytest.raises(ValueError):
+        await users.update_profile(201, age=17)
+
+    # Complete all 5 fields -> awards +5 coins once
+    u1_done = await users.update_profile(
+        201,
+        nickname="Alex",
+        gender="male",
+        age=24,
+        country="Mumbai",
+        latitude=19.0760,
+        longitude=72.8777,
+        photo_file_id="photo_abc",
+        same_age_search=True,
+    )
+    assert u1_done is not None and u1_done.coins == 5
+
+    # u2 is 35 (>5 years apart) -> Same-Age Search prevents match
+    await users.update_profile(
+        202,
+        nickname="Sam",
+        gender="female",
+        age=35,
+        country="Pune",
+        latitude=18.5204,
+        longitude=73.8567,
+        photo_file_id="photo_def",
+    )
+    assert (await matching.find_match(201)).status == "waiting"
+    assert (await matching.find_match(202)).status == "waiting"
+
+    # Discovery: Browse, Nearby distance, Like, Contacts, /link_anon
+    browsed = await repo.browse_users(u1.id, category="ready")
+    assert len(browsed) == 1 and browsed[0].id == u2.id
+    nearby = await repo.nearby_users(u1_done, gender_filter="female")
+    assert len(nearby) == 1 and 100.0 < nearby[0][1] < 150.0
+
+    liked, cnt = await repo.toggle_like(u1.id, u2.id)
+    assert liked is True and cnt == 1
+    await repo.add_contact(u1.id, u2.id)
+    assert len(await repo.list_contacts(u1.id)) == 1
+    code = await repo.get_or_create_anon_link(u1.id)
+    assert (await repo.get_user_by_anon_code(code)).id == u1.id
 
 
 @pytest.mark.asyncio

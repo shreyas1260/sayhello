@@ -1,5 +1,6 @@
 from . import (
     admin,
+    discovery,
     matching,
     messaging,
     profile,
@@ -11,6 +12,7 @@ from . import (
 
 __all__ = [
     "admin",
+    "discovery",
     "matching",
     "messaging",
     "profile",

@@ -28,13 +28,36 @@ class UserService:
         nickname: str | None = None,
         gender: str | None = None,
         country: str | None = None,
+        age: int | None = None,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        photo_file_id: str | None = None,
+        same_age_search: bool | None = None,
+        like_active: bool | None = None,
+        profile_view_alarm: bool | None = None,
+        profile_like_alarm: bool | None = None,
+        silent_mode_until: str | None = None,
     ) -> User | None:
         clean_nick = sanitize_text(nickname, 32) if nickname is not None else None
         clean_country = sanitize_text(country, 32) if country is not None else None
         if gender is not None and gender not in VALID_GENDERS:
             raise ValueError(f"Invalid gender: {gender}")
+        if age is not None and (age < 18 or age > 120):
+            raise ValueError("Minimum age is 18.")
         return await self._repo.update_profile(
-            telegram_id, nickname=clean_nick, gender=gender, country=clean_country
+            telegram_id,
+            nickname=clean_nick,
+            gender=gender,
+            country=clean_country,
+            age=age,
+            latitude=latitude,
+            longitude=longitude,
+            photo_file_id=photo_file_id,
+            same_age_search=same_age_search,
+            like_active=like_active,
+            profile_view_alarm=profile_view_alarm,
+            profile_like_alarm=profile_like_alarm,
+            silent_mode_until=silent_mode_until,
         )
 
     async def delete_profile(self, telegram_id: int) -> bool:

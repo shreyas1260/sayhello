@@ -17,7 +17,21 @@ CREATE TABLE IF NOT EXISTS users (
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'banned', 'deleted'))
+    account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'banned', 'deleted')),
+    age INTEGER CHECK (age IS NULL OR (age >= 18 AND age <= 120)),
+    latitude REAL,
+    longitude REAL,
+    photo_file_id TEXT,
+    likes_count INTEGER NOT NULL DEFAULT 0,
+    like_active INTEGER NOT NULL DEFAULT 1,
+    same_age_search INTEGER NOT NULL DEFAULT 0,
+    silent_mode_until TEXT,
+    profile_view_alarm INTEGER NOT NULL DEFAULT 1,
+    profile_like_alarm INTEGER NOT NULL DEFAULT 1,
+    profile_completed_rewarded INTEGER NOT NULL DEFAULT 0,
+    anon_link_code TEXT UNIQUE,
+    coins INTEGER NOT NULL DEFAULT 0,
+    referred_by INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_preferences (
@@ -46,6 +60,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     ended_at TEXT,
     session_status TEXT NOT NULL DEFAULT 'active' CHECK (session_status IN ('active', 'ended')),
     end_reason TEXT,
+    secure_chat INTEGER NOT NULL DEFAULT 0,
     CHECK (user_one_id != user_two_id)
 );
 
@@ -96,6 +111,36 @@ CREATE TABLE IF NOT EXISTS bot_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    contact_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (owner_id, contact_id),
+    CHECK (owner_id != contact_id)
+);
+
+CREATE TABLE IF NOT EXISTS profile_likes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    liker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    liked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (liker_id, liked_id),
+    CHECK (liker_id != liked_id)
+);
+
+CREATE TABLE IF NOT EXISTS relayed_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_message_id INTEGER NOT NULL,
+    receiver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    receiver_message_id INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_relayed_messages_session_sender ON relayed_messages(session_id, sender_id, id DESC);
 """
 
 
