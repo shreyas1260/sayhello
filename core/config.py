@@ -15,6 +15,8 @@ class Settings:
     test_user_ids: frozenset[int]
     health_host: str
     health_port: int
+    webhook_url: str
+    webhook_secret: str
     queue_stale_seconds: int
     message_rate_limit_seconds: float
     report_cooldown_seconds: float
@@ -40,6 +42,12 @@ def load_settings() -> Settings:
     access_mode = os.getenv("ACCESS_MODE", "testing").strip().lower()
     if access_mode not in {"testing", "public"}:
         access_mode = "testing"
+    webhook_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
+    webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
+    port_env = os.getenv("PORT", "").strip()
+    health_port = int(port_env) if port_env.isdigit() else int(os.getenv("HEALTH_PORT", "8080"))
+    default_host = "0.0.0.0" if (port_env or webhook_url) else "127.0.0.1"
+    health_host = os.getenv("HEALTH_HOST", default_host).strip() or default_host
     return Settings(
         bot_token=os.getenv("SAY_HELLO_BOT_TOKEN", "").strip(),
         database_url=os.getenv("DATABASE_URL", "").strip(),
@@ -47,8 +55,10 @@ def load_settings() -> Settings:
         admin_ids=admin_ids,
         access_mode=access_mode,
         test_user_ids=test_user_ids,
-        health_host=os.getenv("HEALTH_HOST", "127.0.0.1").strip() or "127.0.0.1",
-        health_port=int(os.getenv("HEALTH_PORT", "8080")),
+        health_host=health_host,
+        health_port=health_port,
+        webhook_url=webhook_url,
+        webhook_secret=webhook_secret,
         queue_stale_seconds=int(os.getenv("QUEUE_STALE_SECONDS", "300")),
         message_rate_limit_seconds=float(os.getenv("MESSAGE_RATE_LIMIT_SECONDS", "0.5")),
         report_cooldown_seconds=float(os.getenv("REPORT_COOLDOWN_SECONDS", "30")),

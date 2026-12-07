@@ -115,12 +115,6 @@ async def main() -> None:
         logger.exception("Unhandled update error: %s", event.exception)
         return True
 
-    health_app = create_health_app(repo)
-    health_task = asyncio.create_task(
-        _run_health_server(health_app, cfg.health_host, cfg.health_port)
-    )
-
-    logger.info("Say Hello bot starting polling...")
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="🏠 Open main menu"),
@@ -131,6 +125,33 @@ async def main() -> None:
             BotCommand(command="link_anon", description="👀 Get your anonymous Chat link"),
         ]
     )
+
+    health_app = create_health_app(
+        repo,
+        bot=bot if cfg.webhook_url else None,
+        dp=dp if cfg.webhook_url else None,
+        webhook_secret=cfg.webhook_secret,
+    )
+
+    if cfg.webhook_url:
+        webhook_endpoint = f"{cfg.webhook_url}/webhook"
+        await bot.set_webhook(
+            url=webhook_endpoint,
+            secret_token=cfg.webhook_secret or None,
+            drop_pending_updates=False,
+        )
+        logger.info("Webhook mode active on %s (%s:%s)", webhook_endpoint, cfg.health_host, cfg.health_port)
+        try:
+            await _run_health_server(health_app, cfg.health_host, cfg.health_port)
+        finally:
+            await db.close()
+            await bot.session.close()
+        return
+
+    health_task = asyncio.create_task(
+        _run_health_server(health_app, cfg.health_host, cfg.health_port)
+    )
+    logger.info("Say Hello bot starting polling...")
     try:
         await dp.start_polling(bot)
     finally:

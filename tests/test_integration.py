@@ -216,3 +216,25 @@ def test_backup_database_sqlite(tmp_path: Path, monkeypatch):
     backup_path = backup_database(output_dir=str(tmp_path / "backups"))
     assert backup_path.exists()
     assert backup_path.read_bytes() == b"SQLite format 3\x00"
+
+
+def test_webhook_secret_enforcement(repo: SqliteRepository):
+    from fastapi.testclient import TestClient
+    from admin.health import create_health_app
+
+    dp = Dispatcher()
+    dp.feed_update = AsyncMock()
+    bot = AsyncMock()
+    app = create_health_app(repo, bot=bot, dp=dp, webhook_secret="my_secret")
+    client = TestClient(app)
+
+    bad = client.post("/webhook", json={"update_id": 1})
+    assert bad.status_code == 403
+
+    ok = client.post(
+        "/webhook",
+        json={"update_id": 1},
+        headers={"X-Telegram-Bot-Api-Secret-Token": "my_secret"},
+    )
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True}
