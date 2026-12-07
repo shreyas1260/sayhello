@@ -1,0 +1,15 @@
+[Unit]
+Description=Say Hello Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/say-hello
+ExecStart=/home/ubuntu/say-hello/.venv/bin/python main.py
+Restart=always
+RestartSec=5
+EnvironmentFile=/home/ubuntu/say-hello/.env
+
+[Install]
+WantedBy=multi-user.target
