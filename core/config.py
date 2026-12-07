@@ -1,7 +1,9 @@
 """Application configuration loaded from environment variables."""
 
 from dataclasses import dataclass
+import hashlib
 import os
+import re
 from dotenv import load_dotenv
 
 
@@ -43,7 +45,11 @@ def load_settings() -> Settings:
     if access_mode not in {"testing", "public"}:
         access_mode = "testing"
     webhook_url = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
-    webhook_secret = os.getenv("WEBHOOK_SECRET", "").strip()
+    raw_secret = os.getenv("WEBHOOK_SECRET", "").strip()
+    if raw_secret and not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", raw_secret):
+        webhook_secret = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()[:32]
+    else:
+        webhook_secret = raw_secret
     port_env = os.getenv("PORT", "").strip()
     health_port = int(port_env) if port_env.isdigit() else int(os.getenv("HEALTH_PORT", "8080"))
     default_host = "0.0.0.0" if (port_env or webhook_url) else "127.0.0.1"
