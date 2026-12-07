@@ -494,6 +494,7 @@ class SqliteRepository:
             )
             candidates = await cur.fetchall()
             chosen: User | None = None
+            fallback_chosen: User | None = None
             for row in candidates:
                 other = _sqlite_row_to_user(row)
                 other_prefs = UserPreferences(
@@ -506,6 +507,13 @@ class SqliteRepository:
                 if _prefs_compatible(me, my_prefs, other, other_prefs):
                     chosen = other
                     break
+                if fallback_chosen is None:
+                    fallback_chosen = other
+
+            match_status = "matched"
+            if not chosen and fallback_chosen and my_prefs.matching_mode == "preferences":
+                chosen = fallback_chosen
+                match_status = "matched_fallback"
 
             if chosen:
                 await conn.execute(
@@ -520,7 +528,7 @@ class SqliteRepository:
                     (chosen.id, user_id),
                 )
                 session_row = await cur.fetchone()
-                return "matched", _sqlite_row_to_session(session_row), chosen
+                return match_status, _sqlite_row_to_session(session_row), chosen
 
             snapshot = json.dumps(
                 {
@@ -1377,6 +1385,7 @@ class PostgresRepository:
                     user_id,
                 )
                 chosen: User | None = None
+                fallback_chosen: User | None = None
                 for row in candidates:
                     other = _pg_row_to_user(row)
                     other_prefs = UserPreferences(
@@ -1389,6 +1398,13 @@ class PostgresRepository:
                     if _prefs_compatible(me, my_prefs, other, other_prefs):
                         chosen = other
                         break
+                    if fallback_chosen is None:
+                        fallback_chosen = other
+
+                match_status = "matched"
+                if not chosen and fallback_chosen and my_prefs.matching_mode == "preferences":
+                    chosen = fallback_chosen
+                    match_status = "matched_fallback"
 
                 if chosen:
                     await conn.execute(
@@ -1403,7 +1419,7 @@ class PostgresRepository:
                         chosen.id,
                         user_id,
                     )
-                    return "matched", _pg_row_to_session(s_row), chosen
+                    return match_status, _pg_row_to_session(s_row), chosen
 
                 snapshot = json.dumps(
                     {

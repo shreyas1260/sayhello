@@ -87,7 +87,7 @@ async def _start_search(
         await message.answer(_searching_text(same_age), reply_markup=searching_keyboard())
         return
 
-    if res.status == "matched" and res.partner and res.session:
+    if res.status in {"matched", "matched_fallback"} and res.partner and res.session:
         kb = chatting_keyboard(secure_chat=res.session.secure_chat)
         try:
             await bot.send_message(
@@ -103,7 +103,14 @@ async def _start_search(
             )
             return
 
-        await message.answer(MATCH_FOUND_TEXT, reply_markup=kb)
+        if res.status == "matched_fallback":
+            await message.answer(
+                "ℹ️ No matching gender is active right now — connected you with an available stranger instead!\n\n"
+                f"{MATCH_FOUND_TEXT}",
+                reply_markup=kb,
+            )
+        else:
+            await message.answer(MATCH_FOUND_TEXT, reply_markup=kb)
 
 
 @router.message(Command("newchat"))
