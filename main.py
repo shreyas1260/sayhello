@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from aiogram import Bot, Dispatcher
-from aiogram.types import ErrorEvent
+from aiogram.types import BotCommand, ErrorEvent
 import uvicorn
 from admin.health import create_health_app
 from bot.handlers import (
@@ -121,6 +121,15 @@ async def main() -> None:
     )
 
     logger.info("Say Hello bot starting polling...")
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="🏠 Open main menu"),
+            BotCommand(command="profile", description="👤 View your profile"),
+            BotCommand(command="newchat", description="💬 Start new chat"),
+            BotCommand(command="help", description="❓ How it works"),
+            BotCommand(command="link_anon", description="👀 Get your anonymous Chat link"),
+        ]
+    )
     try:
         await dp.start_polling(bot)
     finally:

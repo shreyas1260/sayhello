@@ -1,12 +1,14 @@
 """MeChat-style /profile card, 5-field Edit Profile, Likers, Contacts, Blocked, and Advanced Settings."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import re
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import (
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -32,6 +34,7 @@ from bot.keyboards import (
     CB_PROFILE_LIKERS,
     CB_PROFILE_LIKE_TOGGLE,
     advanced_settings_keyboard,
+    alarms_keyboard,
     back_keyboard,
     edit_profile_keyboard,
     gender_choice_keyboard,
@@ -45,19 +48,29 @@ from services import UserService
 
 router = Router(name="profile")
 _LINK_OR_USER_RE = re.compile(r"(https?://|t\.me/|@)", re.IGNORECASE)
+_ASSETS_DIR = Path(__file__).resolve().parents[2] / "assets"
+
+
+def _default_avatar_path(gender: str) -> Path | None:
+    if gender == "male":
+        p = _ASSETS_DIR / "avatar_guy.jpg"
+        return p if p.exists() else None
+    if gender == "female":
+        p = _ASSETS_DIR / "avatar_girl.jpg"
+        return p if p.exists() else None
+    return None
 
 
 def _format_profile_card(user) -> str:
-    gender_lbl = "Girl" if user.gender == "female" else ("Guy" if user.gender == "male" else "Not set")
+    icon = "👩" if user.gender == "female" else ("🧑" if user.gender == "male" else "👤")
+    city = user.country if user.country != "unspecified" else "Not set by you"
     return (
-        f"👤 Name: {user.nickname}\n"
-        f"🎂 Age: {user.age if user.age is not None else 'Not set'}\n"
-        f"⚧ Gender: {gender_lbl}\n"
-        f"📍 City: {user.country if user.country != 'unspecified' else 'Not set'}\n"
-        f"♥️ Likes: {user.likes_count}\n"
-        f"🪙 Coins: {user.coins}\n"
-        f"🆔 /user_{user.id}\n"
-        f"📅 Joined: {user.created_at[:10]}"
+        f"{icon} {user.nickname}\n"
+        f"• Age: {user.age if user.age is not None else 'Not set'}\n"
+        f"• City: {city}\n"
+        f"• Number of likes: {user.likes_count}\n\n"
+        "Currently 👀 Online (🗣)\n\n"
+        f"🆔 /user_{user.id}"
     )
 
 
@@ -66,8 +79,12 @@ async def _send_profile_card(target: Message, user) -> None:
     caption = _format_profile_card(user)
     if user.photo_file_id:
         await target.answer_photo(photo=user.photo_file_id, caption=caption, reply_markup=kb)
-    else:
-        await target.answer(f"[No Photo]\n\n{caption}", reply_markup=kb)
+        return
+    default_img = _default_avatar_path(user.gender)
+    if default_img:
+        await target.answer_photo(photo=FSInputFile(default_img), caption=caption, reply_markup=kb)
+        return
+    await target.answer(f"[No Photo]\n\n{caption}", reply_markup=kb)
 
 
 @router.message(Command("profile"))
@@ -372,6 +389,33 @@ async def cb_adv_silent(callback: CallbackQuery, user_service: UserService) -> N
     await callback.answer("Silent Mode enabled for 30 minutes.", show_alert=True)
 
 
+@router.callback_query(F.data == "mc_adv:filter")
+async def cb_adv_filter(callback: CallbackQuery, user_service: UserService) -> None:
+    if not callback.from_user:
+        return
+    user = await user_service.get_user(callback.from_user.id)
+    if not user:
+        return
+    if not _is_profile_complete(user):
+        await callback.answer(
+            "Complete your profile (name, gender, age, location, photo) to unlock Chat Request Filter.",
+            show_alert=True,
+        )
+        return
+    await callback.answer("Chat Request Filter is active for your completed profile.", show_alert=True)
+
+
+@router.callback_query(F.data == "mc_adv:alarms")
+async def cb_adv_alarms_menu(callback: CallbackQuery, user_service: UserService) -> None:
+    if not callback.from_user or not callback.message:
+        return
+    user = await user_service.get_user(callback.from_user.id)
+    if not user:
+        return
+    await callback.answer()
+    await callback.message.answer("⚙️ Set Alarms 🔔", reply_markup=alarms_keyboard(user))
+
+
 @router.callback_query(F.data.in_({CB_ADV_VIEW_ALARM, CB_ADV_LIKE_ALARM}))
 async def cb_adv_alarms(callback: CallbackQuery, user_service: UserService) -> None:
     if not callback.from_user or not callback.message:
@@ -390,7 +434,7 @@ async def cb_adv_alarms(callback: CallbackQuery, user_service: UserService) -> N
     await callback.answer("Updated!")
     if updated:
         await callback.message.answer(
-            "⚙️ Advanced Settings", reply_markup=advanced_settings_keyboard(updated)
+            "⚙️ Set Alarms 🔔", reply_markup=alarms_keyboard(updated)
         )
 
 

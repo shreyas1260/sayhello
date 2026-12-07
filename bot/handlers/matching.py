@@ -4,7 +4,8 @@ import logging
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, FSInputFile, Message
+from bot.handlers.profile import _default_avatar_path
 from bot.keyboards import (
     BTN_CANCEL_SEARCH,
     BTN_CONTACT_PROFILE,
@@ -251,7 +252,11 @@ async def on_contact_profile(
     if partner.photo_file_id:
         await message.answer_photo(photo=partner.photo_file_id, caption=card_text, reply_markup=kb)
     else:
-        await message.answer(f"[No Photo]\n\n{card_text}", reply_markup=kb)
+        default_img = _default_avatar_path(partner.gender)
+        if default_img:
+            await message.answer_photo(photo=FSInputFile(default_img), caption=card_text, reply_markup=kb)
+        else:
+            await message.answer(f"[No Photo]\n\n{card_text}", reply_markup=kb)
 
     if partner.profile_view_alarm:
         try:

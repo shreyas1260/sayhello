@@ -197,20 +197,16 @@ def profile_card_keyboard(like_active: bool, is_complete: bool) -> InlineKeyboar
     like_label = "Like (Active ✅)" if like_active else "Like (Paused ⏸)"
     rows = [
         [
-            InlineKeyboardButton(text="♥️ View Likers", callback_data=CB_PROFILE_LIKERS),
+            InlineKeyboardButton(text="View Likers ❤️", callback_data=CB_PROFILE_LIKERS),
             InlineKeyboardButton(text=like_label, callback_data=CB_PROFILE_LIKE_TOGGLE),
         ],
         [
-            InlineKeyboardButton(text="👥 Contacts List", callback_data=CB_PROFILE_CONTACTS),
+            InlineKeyboardButton(text="👫 Contact List", callback_data=CB_PROFILE_CONTACTS),
             InlineKeyboardButton(text="🚫 Blocked Users", callback_data=CB_PROFILE_BLOCKED),
         ],
-        [InlineKeyboardButton(text="⚙️ Advanced Settings", callback_data=CB_PROFILE_ADV)],
+        [InlineKeyboardButton(text="⚙️ Advanced Settings ⚙️", callback_data=CB_PROFILE_ADV)],
         [InlineKeyboardButton(text="📝 Edit Profile Information", callback_data=CB_PROFILE_EDIT)],
     ]
-    if not is_complete:
-        rows.append(
-            [InlineKeyboardButton(text="✨ Complete Profile (+5 Coins)", callback_data=CB_PROFILE_COMPLETE)]
-        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -286,14 +282,23 @@ def contact_profile_keyboard(target_user_id: int, likes_count: int) -> InlineKey
 
 
 def advanced_settings_keyboard(user) -> InlineKeyboardMarkup:
-    v_label = "Profile View Alarm: ON" if user.profile_view_alarm else "Profile View Alarm: OFF"
-    l_label = "Profile Like Alarm: ON" if user.profile_like_alarm else "Profile Like Alarm: OFF"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🔕 Silent Mode (30m / Off)", callback_data=CB_ADV_SILENT)],
+            [InlineKeyboardButton(text="🔕 Silent Mode", callback_data=CB_ADV_SILENT)],
+            [InlineKeyboardButton(text="⚖️ Chat Request Filter", callback_data="mc_adv:filter")],
+            [InlineKeyboardButton(text="❌ Delete Account ❌", callback_data=CB_DELETE_PROFILE)],
+            [InlineKeyboardButton(text="⚙️ Set Alarms 🔔", callback_data="mc_adv:alarms")],
+        ]
+    )
+
+
+def alarms_keyboard(user) -> InlineKeyboardMarkup:
+    v_label = "Profile View Alarm: ON ✅" if user.profile_view_alarm else "Profile View Alarm: OFF"
+    l_label = "Profile Like Alarm: ON ✅" if user.profile_like_alarm else "Profile Like Alarm: OFF"
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
             [InlineKeyboardButton(text=v_label, callback_data=CB_ADV_VIEW_ALARM)],
             [InlineKeyboardButton(text=l_label, callback_data=CB_ADV_LIKE_ALARM)],
-            [InlineKeyboardButton(text="🗑 Delete Account", callback_data=CB_DELETE_PROFILE)],
         ]
     )
 
