@@ -3,6 +3,7 @@
 import json
 import math
 import secrets
+import time
 from typing import Protocol
 import aiosqlite
 from .connection import PostgresDatabase, SqliteDatabase
@@ -1115,6 +1116,7 @@ class PostgresRepository:
 
     def __init__(self, db: PostgresDatabase) -> None:
         self._db = db
+        self._mode_cache: dict[str, tuple[float, object]] = {}
 
     async def get_user_by_telegram_id(self, telegram_id: int) -> User | None:
         row = await self._db.pool.fetchrow(
@@ -1610,39 +1612,39 @@ class PostgresRepository:
         return [r["telegram_id"] for r in rows]
 
     async def get_admin_stats(self) -> AdminStats:
-        p = self._db.pool
-        total = await p.fetchval("SELECT COUNT(*) FROM users")
-        active = await p.fetchval(
-            "SELECT COUNT(*) FROM users WHERE account_status = 'active'"
-        )
-        banned = await p.fetchval(
-            "SELECT COUNT(*) FROM users WHERE account_status = 'banned'"
-        )
-        waiting = await p.fetchval("SELECT COUNT(*) FROM waiting_queue")
-        active_chats = await p.fetchval(
-            "SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active'"
-        )
-        completed = await p.fetchval(
-            "SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'ended'"
-        )
-        pending_reports = await p.fetchval(
-            "SELECT COUNT(*) FROM reports WHERE status = 'pending'"
+        row = await self._db.pool.fetchrow(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM users) AS total_users,
+                (SELECT COUNT(*) FROM users WHERE account_status = 'active') AS active_users,
+                (SELECT COUNT(*) FROM users WHERE account_status = 'banned') AS banned_users,
+                (SELECT COUNT(*) FROM waiting_queue) AS waiting_users,
+                (SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active') AS active_chats,
+                (SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'ended') AS completed_chats,
+                (SELECT COUNT(*) FROM reports WHERE status = 'pending') AS pending_reports
+            """
         )
         return AdminStats(
-            total_users=total,
-            active_users=active,
-            waiting_users=waiting,
-            active_chats=active_chats,
-            completed_chats=completed,
-            pending_reports=pending_reports,
-            banned_users=banned,
+            total_users=row["total_users"],
+            active_users=row["active_users"],
+            waiting_users=row["waiting_users"],
+            active_chats=row["active_chats"],
+            completed_chats=row["completed_chats"],
+            pending_reports=row["pending_reports"],
+            banned_users=row["banned_users"],
         )
 
     async def is_maintenance_mode(self) -> bool:
+        now = time.monotonic()
+        cached = self._mode_cache.get("maint")
+        if cached and now - cached[0] < 10.0:
+            return bool(cached[1])
         val = await self._db.pool.fetchval(
             "SELECT value FROM bot_settings WHERE key = 'maintenance_mode'"
         )
-        return val == "true"
+        res = val == "true"
+        self._mode_cache["maint"] = (now, res)
+        return res
 
     async def set_maintenance_mode(self, enabled: bool) -> None:
         val = "true" if enabled else "false"
@@ -1653,12 +1655,19 @@ class PostgresRepository:
             """,
             val,
         )
+        self._mode_cache["maint"] = (time.monotonic(), enabled)
 
     async def get_access_mode(self, default: str = "testing") -> str:
+        now = time.monotonic()
+        cached = self._mode_cache.get("access")
+        if cached and now - cached[0] < 10.0:
+            return str(cached[1])
         val = await self._db.pool.fetchval(
             "SELECT value FROM bot_settings WHERE key = 'access_mode'"
         )
-        return val if val in {"testing", "public"} else default
+        res = val if val in {"testing", "public"} else default
+        self._mode_cache["access"] = (now, res)
+        return res
 
     async def set_access_mode(self, mode: str) -> None:
         if mode not in {"testing", "public"}:
@@ -1670,6 +1679,7 @@ class PostgresRepository:
             """,
             mode,
         )
+        self._mode_cache["access"] = (time.monotonic(), mode)
 
     async def list_failed_sessions(self, limit: int = 20) -> list[ChatSession]:
         rows = await self._db.pool.fetch(
@@ -1939,12 +1949,12 @@ class PostgresRepository:
         return _pg_row_to_user(row) if row else None
 
     async def get_live_activity_counts(self) -> tuple[int, int, int]:
-        p = self._db.pool
-        active_15m = await p.fetchval(
-            "SELECT COUNT(*) FROM users WHERE account_status = 'active' AND last_seen >= NOW() - INTERVAL '15 minutes'"
+        row = await self._db.pool.fetchrow(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM users WHERE account_status = 'active' AND last_seen >= NOW() - INTERVAL '15 minutes') AS active_15m,
+                (SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active') AS active_chats,
+                (SELECT COUNT(*) FROM waiting_queue) AS waiting
+            """
         )
-        active_chats = await p.fetchval(
-            "SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active'"
-        )
-        waiting = await p.fetchval("SELECT COUNT(*) FROM waiting_queue")
-        return active_15m, active_chats * 2, waiting
+        return row["active_15m"], row["active_chats"] * 2, row["waiting"]
