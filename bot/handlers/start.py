@@ -69,10 +69,7 @@ async def cmd_start(
             return
 
     if not user.age_confirmed:
-        await message.answer(
-            PRIVACY_AND_AGE_TEXT, reply_markup=age_confirm_keyboard()
-        )
-        return
+        await user_service.confirm_age(message.from_user.id)
 
     active = await session_service.get_active_partner(message.from_user.id)
     if active:
