@@ -42,8 +42,8 @@ class UserService:
         clean_country = sanitize_text(country, 32) if country is not None else None
         if gender is not None and gender not in VALID_GENDERS:
             raise ValueError(f"Invalid gender: {gender}")
-        if age is not None and (age < 18 or age > 120):
-            raise ValueError("Minimum age is 18.")
+        if age is not None and (age < 1 or age > 120):
+            raise ValueError("Age must be between 1 and 120.")
         return await self._repo.update_profile(
             telegram_id,
             nickname=clean_nick,

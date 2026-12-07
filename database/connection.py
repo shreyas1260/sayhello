@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     last_seen TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     account_status TEXT NOT NULL DEFAULT 'active' CHECK (account_status IN ('active', 'banned', 'deleted')),
-    age INTEGER CHECK (age IS NULL OR (age >= 18 AND age <= 120)),
+    age INTEGER CHECK (age IS NULL OR (age >= 1 AND age <= 120)),
     latitude REAL,
     longitude REAL,
     photo_file_id TEXT,

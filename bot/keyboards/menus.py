@@ -133,7 +133,7 @@ def age_confirm_keyboard() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ I am 18+ and accept the Rules",
+                    text="✅ Accept Rules & Continue",
                     callback_data=CB_CONFIRM_18,
                 )
             ]

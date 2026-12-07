@@ -23,15 +23,14 @@ WELCOME_TEXT = "Welcome to Say Hello — Choose from the menu below /newchat"
 PRIVACY_AND_AGE_TEXT = (
     "Welcome to Say Hello!\n\n"
     "Before you start:\n"
-    "• You must confirm you are at least 18 years old (self-attestation).\n"
     "• Your Telegram name, username, phone, GPS, and Telegram photo are never shown to strangers.\n"
     "• Only your in-bot profile is visible.\n\n"
-    "Tap below to confirm and continue:"
+    "Tap below to accept the rules and continue:"
 )
 
 RULES_TEXT = (
     "📜 Community Rules\n\n"
-    "1. You must be 18+ to use Say Hello.\n"
+    "1. Be respectful to everyone on Say Hello.\n"
     "2. No advertising, spam, scams, or phishing links.\n"
     "3. No harassment, threats, hate speech, or explicit/inappropriate content.\n"
     "4. No sharing phone numbers or personal info, no false gender info, and no impersonating admins."

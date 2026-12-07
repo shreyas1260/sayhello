@@ -109,7 +109,7 @@ async def cb_complete_profile(
     elif user.age is None:
         await state.set_state(ProfileEditState.waiting_age)
         await callback.message.answer(
-            "Please send your age number (18+). For example: 22", reply_markup=back_keyboard()
+            "Please send your age number. For example: 22", reply_markup=back_keyboard()
         )
     elif user.country == "unspecified":
         await state.set_state(ProfileEditState.waiting_country)
@@ -177,7 +177,7 @@ async def cb_edit_age(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
     if callback.message:
         await callback.message.answer(
-            "Please send your age number (18+). For example: 22", reply_markup=back_keyboard()
+            "Please send your age number. For example: 22", reply_markup=back_keyboard()
         )
 
 
@@ -192,11 +192,11 @@ async def on_new_age(
         await message.answer("Cancelled.", reply_markup=main_menu_keyboard())
         return
     if not message.text.strip().isdigit():
-        await message.answer("Please send a valid number (18+):")
+        await message.answer("Please send a valid age number:")
         return
     age = int(message.text.strip())
-    if age < 18 or age > 120:
-        await message.answer("Minimum age is 18. Please enter a valid age:")
+    if age < 1 or age > 120:
+        await message.answer("Please enter a valid age (1–120):")
         return
     await state.clear()
     user = await user_service.update_profile(message.from_user.id, age=age)

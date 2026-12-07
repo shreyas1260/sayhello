@@ -130,9 +130,10 @@ async def test_profile_completion_reward_same_age_and_discovery(repo: SqliteRepo
     await users.confirm_age(201)
     await users.confirm_age(202)
 
-    # Minimum age 18 enforced
+    # Age 17 is allowed (no 18+ minimum); out-of-range age 0 is rejected
+    await users.update_profile(201, age=17)
     with pytest.raises(ValueError):
-        await users.update_profile(201, age=17)
+        await users.update_profile(201, age=0)
 
     # Complete all 5 fields -> awards +5 coins once
     u1_done = await users.update_profile(
