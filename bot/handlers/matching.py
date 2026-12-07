@@ -298,7 +298,7 @@ async def cmd_delete_messages_after_chat(
 ) -> None:
     if not message.from_user or not message.text:
         return
-    raw_id = message.text.replace("/delet_messages_", "", 1).strip()
+    raw_id = message.text.split("@", 1)[0].replace("/delet_messages_", "", 1).strip()
     if not raw_id.isdigit():
         return
     partner_id = int(raw_id)
@@ -307,14 +307,20 @@ async def cmd_delete_messages_after_chat(
     if not user or not partner:
         return
     msgs = await repo.get_recent_session_messages_for_partner(user.id, partner.id)
-    deleted = 0
+    deleted_partner = 0
     for m in msgs:
         try:
             await bot.delete_message(chat_id=partner.telegram_id, message_id=m.receiver_message_id)
-            deleted += 1
+            deleted_partner += 1
         except (TelegramForbiddenError, TelegramBadRequest):
             pass
-    await message.answer(f"🗑 Deleted {deleted} of your sent messages from your partner's chat.")
+        try:
+            await bot.delete_message(chat_id=user.telegram_id, message_id=m.sender_message_id)
+        except (TelegramForbiddenError, TelegramBadRequest):
+            pass
+    await message.answer(
+        f"🗑 Deleted {deleted_partner} of your sent messages from both chats."
+    )
 
 
 @router.message(F.text == BTN_END_CHAT)
