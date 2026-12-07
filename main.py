@@ -126,6 +126,7 @@ async def main() -> None:
             BotCommand(command="start", description="🏠 Open main menu"),
             BotCommand(command="profile", description="👤 View your profile"),
             BotCommand(command="newchat", description="💬 Start new chat"),
+            BotCommand(command="online", description="🟢 See online & queue counts"),
             BotCommand(command="help", description="❓ How it works"),
             BotCommand(command="link_anon", description="👀 Get your anonymous Chat link"),
         ]

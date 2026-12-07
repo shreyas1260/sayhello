@@ -111,6 +111,7 @@ class Repository(Protocol):
     async def get_access_mode(self, default: str = "testing") -> str: ...
     async def set_access_mode(self, mode: str) -> None: ...
     async def list_failed_sessions(self, limit: int = 20) -> list[ChatSession]: ...
+    async def get_live_activity_counts(self) -> tuple[int, int, int]: ...
 
 
 def _sqlite_row_to_user(row: aiosqlite.Row) -> User:
@@ -1041,6 +1042,31 @@ class SqliteRepository:
         row = await cur.fetchone()
         return _sqlite_row_to_user(row) if row else None
 
+    async def get_live_activity_counts(self) -> tuple[int, int, int]:
+        c = self._db.conn
+        active_15m = (
+            await (
+                await c.execute(
+                    """
+                    SELECT COUNT(*) FROM users
+                    WHERE account_status = 'active'
+                      AND (julianday('now') - julianday(last_seen)) * 1440.0 <= 15.0
+                    """
+                )
+            ).fetchone()
+        )[0]
+        active_chats = (
+            await (
+                await c.execute(
+                    "SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active'"
+                )
+            ).fetchone()
+        )[0]
+        waiting = (
+            await (await c.execute("SELECT COUNT(*) FROM waiting_queue")).fetchone()
+        )[0]
+        return active_15m, active_chats * 2, waiting
+
 
 def _pg_row_to_user(row) -> User:
     return User(
@@ -1911,3 +1937,14 @@ class PostgresRepository:
             code,
         )
         return _pg_row_to_user(row) if row else None
+
+    async def get_live_activity_counts(self) -> tuple[int, int, int]:
+        p = self._db.pool
+        active_15m = await p.fetchval(
+            "SELECT COUNT(*) FROM users WHERE account_status = 'active' AND last_seen >= NOW() - INTERVAL '15 minutes'"
+        )
+        active_chats = await p.fetchval(
+            "SELECT COUNT(*) FROM chat_sessions WHERE session_status = 'active'"
+        )
+        waiting = await p.fetchval("SELECT COUNT(*) FROM waiting_queue")
+        return active_15m, active_chats * 2, waiting

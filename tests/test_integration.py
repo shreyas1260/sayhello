@@ -179,6 +179,8 @@ async def test_profile_completion_reward_same_age_and_discovery(repo: SqliteRepo
     assert len(await repo.list_contacts(u1.id)) == 1
     code = await repo.get_or_create_anon_link(u1.id)
     assert (await repo.get_user_by_anon_code(code)).id == u1.id
+    active_15m, in_chat, waiting = await repo.get_live_activity_counts()
+    assert active_15m >= 2 and in_chat == 0 and waiting == 2
 
 
 @pytest.mark.asyncio

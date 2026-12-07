@@ -113,10 +113,19 @@ async def _start_search(
             await message.answer(MATCH_FOUND_TEXT, reply_markup=kb)
 
 
+@router.message(Command("online"))
+async def cmd_online(message: Message, repo: Repository) -> None:
+    active_15m, in_chat, waiting = await repo.get_live_activity_counts()
+    await message.answer(
+        f"🟢 Active (15m): {active_15m}  •  💬 In chat: {in_chat}  •  🔎 Waiting: {waiting}"
+    )
+
+
 @router.message(Command("newchat"))
 @router.message(F.text == BTN_NEW_CHAT)
 async def on_new_chat(
     message: Message,
+    repo: Repository,
     user_service: UserService,
     session_service: SessionService,
 ) -> None:
@@ -134,8 +143,10 @@ async def on_new_chat(
             reply_markup=chatting_keyboard(secure_chat=session.secure_chat),
         )
         return
+    active_15m, in_chat, waiting = await repo.get_live_activity_counts()
     await message.answer(
-        "Choose who you want to chat with",
+        "Choose who you want to chat with\n\n"
+        f"🟢 Active (15m): {active_15m}  •  💬 In chat: {in_chat}  •  🔎 Waiting: {waiting}",
         reply_markup=new_chat_chooser_keyboard(),
     )
 
